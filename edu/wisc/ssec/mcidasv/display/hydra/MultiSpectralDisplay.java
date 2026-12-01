@@ -32,6 +32,7 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.awt.event.InputEvent;
 import java.rmi.RemoteException;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -47,6 +48,7 @@ import org.slf4j.LoggerFactory;
 
 import visad.CellImpl;
 import visad.ConstantMap;
+import visad.Data;
 import visad.DataReference;
 import visad.DataReferenceImpl;
 import visad.Display;
@@ -129,6 +131,17 @@ public class MultiSpectralDisplay implements DisplayListener {
     private Gridded1DSet domainSet;
 
     private JComboBox bandSelectComboBox = null;
+
+    /** Mouse buttons currently held down, as VisAD reports them. */
+    private boolean leftDown = false;
+    private boolean centerDown = false;
+    private boolean rightDown = false;
+
+    /**
+     * Whether the left and right buttons were pressed together, so that
+     * letting go moves the channel selector to the cursor.
+     */
+    private boolean selectAtCursor = false;
 
     public MultiSpectralDisplay(final HydraControl control) 
         throws VisADException, RemoteException 
@@ -358,34 +371,130 @@ public class MultiSpectralDisplay implements DisplayListener {
         displayControl = control;
     }
 
+    /**
+     * Responds to mouse activity in the spectrum display [1057]:
+     * <ul>
+     *   <li>Dragging the channel selector with the left button changes the
+     *   channel when the button is let go.</li>
+     *   <li>The middle button only shows VisAD's cursor readout; it never
+     *   moves the channel selector.</li>
+     *   <li>Pressing the left and right buttons together also shows the
+     *   cursor, and letting go moves the channel selector to the channel
+     *   closest to it.</li>
+     *   <li>Control + left button resets the axis ranges.</li>
+     * </ul>
+     *
+     * <p>VisAD delivers these events on the Swing thread after it has handled
+     * the mouse on a Java3D thread, and it turns its cursor off straight after
+     * a release. Nothing here may depend on the cursor still being on.
+     */
     public void displayChanged(final DisplayEvent e) throws VisADException, RemoteException {
-        // TODO: write a method like isChannelUpdate(EVENT_ID)? or maybe just 
-        // deal with a super long if-statement and put an "OR MOUSE_RELEASED" 
-        // up here?
-        if (e.getId() == DisplayEvent.MOUSE_RELEASED_CENTER) {
-            // McIDAS Inquiry #1057-3141
-            float val = getSelectorValue(channelSelector);
+        switch (e.getId()) {
+            case DisplayEvent.MOUSE_PRESSED_LEFT:
+                leftDown = true;
+                if (e.getInputEvent().isControlDown()) {
+                    xmap.setRange(initialRangeX[0], initialRangeX[1]);
+                    ymap.setRange(initialRangeY[0], initialRangeY[1]);
+                }
+                buttonPressed(e);
+                break;
+            case DisplayEvent.MOUSE_PRESSED_CENTER:
+                centerDown = true;
+                buttonPressed(e);
+                break;
+            case DisplayEvent.MOUSE_PRESSED_RIGHT:
+                rightDown = true;
+                buttonPressed(e);
+                break;
+            case DisplayEvent.MOUSE_RELEASED:
+                // arrives ahead of the event naming the button that was let go
+                if (selectAtCursor) {
+                    selectAtCursor = false;
+                    selectChannelAtCursor();
+                } else {
+                    selectChannelAtSelector();
+                }
+                break;
+            case DisplayEvent.MOUSE_RELEASED_LEFT:
+                leftDown = false;
+                break;
+            case DisplayEvent.MOUSE_RELEASED_CENTER:
+                centerDown = false;
+                break;
+            case DisplayEvent.MOUSE_RELEASED_RIGHT:
+                rightDown = false;
+                break;
+            default:
+                break;
+        }
+    }
+
+    /**
+     * Notes whether the buttons now held down are the left and right pair
+     * that VisAD treats as its cursor (the same as the middle button with no
+     * modifier keys).
+     */
+    private void buttonPressed(final DisplayEvent e) {
+        InputEvent input = e.getInputEvent();
+        selectAtCursor = leftDown && rightDown && !centerDown
+            && !input.isControlDown() && !input.isShiftDown();
+    }
+
+    /**
+     * Changes the channel to wherever the channel selector has been dragged.
+     */
+    private void selectChannelAtSelector() {
+        float val = getSelectorValue(channelSelector);
+        if (!Float.isNaN(val) && val != waveNumber) {
+            // TODO: setWaveNumber needs to be rethought, as it calls
+            // setSelectorValue which is redundant in the cases of dragging
+            // or clicking
             setWaveNumber(val);
             if (displayControl != null)
                 displayControl.handleChannelChange(val);
         }
-        else if (e.getId() == DisplayEvent.MOUSE_PRESSED_LEFT) {
-            if (e.getInputEvent().isControlDown()) {
-                xmap.setRange(initialRangeX[0], initialRangeX[1]);
-                ymap.setRange(initialRangeY[0], initialRangeY[1]);
-            }
-        }
-        else if (e.getId() == DisplayEvent.MOUSE_RELEASED) {
-            float val = getSelectorValue(channelSelector);
-            if (val != waveNumber) {
-                // TODO: setWaveNumber needs to be rethought, as it calls
-                // setSelectorValue which is redundant in the cases of dragging
-                // or clicking
-                setWaveNumber(val);
-                if (displayControl != null)
-                    displayControl.handleChannelChange(val);
-            }
-        }
+    }
+
+    /**
+     * Moves the channel selector to the channel closest to VisAD's cursor
+     * and changes the channel to match. Does nothing in displays that do not
+     * show the channel selector.
+     */
+    private void selectChannelAtCursor() throws VisADException {
+        if (!displayingChannel())
+            return;
+
+        // The cursor keeps its position after VisAD turns it off.
+        double[] cursor = display.getDisplayRenderer().getCursor();
+        float[] xValue = xmap.inverseScaleValues(new float[] { (float) cursor[0] });
+        float channel = getNearestChannel(xValue[0]);
+        if (Float.isNaN(channel) || channel == waveNumber)
+            return;
+
+        setWaveNumber(channel);
+        if (displayControl != null)
+            displayControl.handleChannelChange(channel);
+    }
+
+    /**
+     * Finds the channel closest to a value on the x-axis. Values beyond
+     * either end of the spectrum give the first or last channel.
+     *
+     * @param value Wavenumber or wavelength, in the units of the x-axis.
+     *
+     * @return Value of the closest channel, or {@code NaN} if there is none.
+     */
+    private float getNearestChannel(final float value) throws VisADException {
+        if (Float.isNaN(value))
+            return Float.NaN;
+
+        float low = domainSet.getLow()[0];
+        float high = domainSet.getHi()[0];
+        float inRange = Math.max(low, Math.min(high, value));
+        int[] idx = domainSet.valueToIndex(new float[][] { { inRange } });
+        if (idx[0] < 0)
+            return Float.NaN;
+        return domainSet.indexToValue(idx)[0][0];
     }
 
     public DisplayableData getImageDisplay() {
@@ -844,8 +953,21 @@ public class MultiSpectralDisplay implements DisplayListener {
             setSelectedValue(getSelectedValue());
         }
 
+        /**
+         * Returns where this line is, read from the line's own data. Reading
+         * it back from the display's cursor readout instead also picked up
+         * the middle mouse button's cursor whenever that happened to still
+         * be on [1057].
+         */
         public float getSelectedValue() {
-            float val = (float)display.getDisplayRenderer().getDirectAxisValue(domainType);
+            float val = Float.NaN;
+            try {
+                Data current = selector.getData();
+                if (current instanceof Real)
+                    val = (float)((Real)current).getValue();
+            } catch (VisADException | RemoteException e) {
+                LogUtil.logException("DragLine.getSelectedValue", e);
+            }
             if (Float.isNaN(val))
                 val = lastSelectedValue;
             return val;
