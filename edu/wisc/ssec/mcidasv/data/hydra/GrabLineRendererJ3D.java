@@ -227,7 +227,9 @@ spatialValues[1][i] + " " + spatialValues[2][i] + " d = " + d);
                                        int mouseModifiers) {
     if (display == null) return;
     
-    // disable printing of the cursor info string
+    // Hide the cursor info string while the line is dragged; controls show
+    // the value in their own readout [1292]. release_direct() turns it back
+    // on, otherwise the middle mouse button probe stays blank [1057].
     getDisplayRenderer().setCursorStringOn(false);
     
     // System.out.println("drag_direct " + first + " " + type);
@@ -441,5 +443,17 @@ spatialValues[1][i] + " " + spatialValues[2][i] + " d = " + d);
 
   public void stop_direct() {
     stop = true;
+  }
+
+  /**
+   * Called when the mouse button is released at the end of a drag. Restores
+   * the cursor info string that {@link #drag_direct} hides, so the display's
+   * cursor readout keeps working after the line has been moved.
+   */
+  @Override public synchronized void release_direct() {
+    super.release_direct();
+    if (getDisplayRenderer() != null) {
+      getDisplayRenderer().setCursorStringOn(true);
+    }
   }
 }

@@ -578,7 +578,8 @@ public class MouseHelper
         if(function[CURSOR_TRANSLATE]) {
 //          logger.trace("TRANSLATE: current_xy: {} {}", current_x, current_y);
           // current_x, current_y -> 3-D cursor X and Y
-          VisADRay cursor_ray = getMouseBehavior().findRay(current_x, current_y);
+          // (scaled, as for DIRECT below, for HiDPI displays [1057])
+          VisADRay cursor_ray = getMouseBehavior().findRay(new_x, new_y);
           if (cursor_ray != null) {
             getDisplayRenderer().drag_cursor(cursor_ray, false);
           }
@@ -667,7 +668,12 @@ public class MouseHelper
     }
 
     if (function[CURSOR_TRANSLATE] && !old_function[CURSOR_TRANSLATE]) {
-      VisADRay cursor_ray = getMouseBehavior().findRay(start_x, start_y);
+      // scale as for DIRECT below, otherwise the cursor is not under the
+      // pointer on HiDPI displays [1057]
+      Canvas3D c = ((DisplayRendererJ3D)getDisplayRenderer()).getCanvas();
+      VisADRay cursor_ray =
+        getMouseBehavior().findRay((int)(start_x * c.getXscale()),
+                                   (int)(start_y * c.getYscale()));
       if (cursor_ray != null) {
         getDisplayRenderer().drag_cursor(cursor_ray, true);
       }
