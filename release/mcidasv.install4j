@@ -1266,7 +1266,7 @@ return console.askYesNo(message, true);
     </styles>
   </installerGui>
   <mediaSets>
-    <macosFolder name="JBR macOS (Java 21, aarch64)" id="9621" mediaFileName="${compiler:sys.shortName}_${compiler:sys.version}_macos_arm_installer" installDir="${compiler:INSTALLDIR}" overridePrincipalLanguage="true" architecture="aarch64">
+    <macosFolder name="Zulu macOS (Java 21, aarch64)" id="9621" mediaFileName="${compiler:sys.shortName}_${compiler:sys.version}_macos_arm_installer" installDir="${compiler:INSTALLDIR}" overridePrincipalLanguage="true" architecture="aarch64">
       <excludedComponents>
         <component id="7274" />
         <component id="9166" />
@@ -1290,13 +1290,13 @@ return console.askYesNo(message, true);
         <entry filesetId="9685" />
         <entry filesetId="9687" />
       </exclude>
-      <jreBundle jdkProviderId="JBR" release="21/21-b212.1" usePack200="false" overrideJdkRelease="true">
+      <jreBundle jdkProviderId="Zulu" release="21/21.0.13" usePack200="false" overrideJdkRelease="true">
         <modules>
           <jmodDirectory location="${compiler:BASEDIR}/mcidasv/release/mcvjre-jmods/macos-aarch/" />
         </modules>
       </jreBundle>
     </macosFolder>
-    <macosFolder name="JBR macOS (Java 21, amd64)" id="9631" mediaFileName="${compiler:sys.shortName}_${compiler:sys.version}_macos_intel_installer" installDir="${compiler:INSTALLDIR}" overridePrincipalLanguage="true">
+    <macosFolder name="Zulu macOS (Java 21, amd64)" id="9631" mediaFileName="${compiler:sys.shortName}_${compiler:sys.version}_macos_intel_installer" installDir="${compiler:INSTALLDIR}" overridePrincipalLanguage="true">
       <excludedComponents>
         <component id="7274" />
         <component id="9166" />
@@ -1320,13 +1320,13 @@ return console.askYesNo(message, true);
         <entry filesetId="9685" />
         <entry filesetId="9687" />
       </exclude>
-      <jreBundle jdkProviderId="JBR" release="21/21-b212.1" usePack200="false" overrideJdkRelease="true">
+      <jreBundle jdkProviderId="Zulu" release="21/21.0.13" usePack200="false" overrideJdkRelease="true">
         <modules>
           <jmodDirectory location="${compiler:BASEDIR}/mcidasv/release/mcvjre-jmods/macos-amd64/" />
         </modules>
       </jreBundle>
     </macosFolder>
-    <windows name="JBR Windows (Java 21)" id="9644" mediaFileName="${compiler:sys.shortName}_${compiler:sys.version}_windows_installer" installDir="${compiler:INSTALLDIR}" overridePrincipalLanguage="true" architecture="64">
+    <windows name="Zulu Windows (Java 21)" id="9644" mediaFileName="${compiler:sys.shortName}_${compiler:sys.version}_windows_installer" installDir="${compiler:INSTALLDIR}" overridePrincipalLanguage="true" architecture="64">
       <excludedComponents>
         <component id="66" />
         <component id="3653" />
@@ -1352,13 +1352,13 @@ return console.askYesNo(message, true);
         <entry filesetId="9683" />
         <entry filesetId="9687" />
       </exclude>
-      <jreBundle jdkProviderId="JBR" release="21/21-b212.1" usePack200="false" overrideJdkRelease="true">
+      <jreBundle jdkProviderId="Zulu" release="21/21.0.13" usePack200="false" overrideJdkRelease="true">
         <modules>
           <jmodDirectory location="${compiler:BASEDIR}/mcidasv/release/mcvjre-jmods/windows-amd64/" />
         </modules>
       </jreBundle>
     </windows>
-    <unixInstaller name="JBR Linux (Java 21)" id="9652" mediaFileName="${compiler:sys.shortName}_${compiler:sys.version}_linux_installer" installDir="${compiler:INSTALLDIR}" overridePrincipalLanguage="true" customInstallBaseDir="~" require64BitVm="true">
+    <unixInstaller name="Zulu Linux (Java 21)" id="9652" mediaFileName="${compiler:sys.shortName}_${compiler:sys.version}_linux_installer" installDir="${compiler:INSTALLDIR}" overridePrincipalLanguage="true" customInstallBaseDir="~" require64BitVm="true">
       <excludedComponents>
         <component id="3653" />
         <component id="7274" />
@@ -1384,7 +1384,7 @@ return console.askYesNo(message, true);
         <entry filesetId="9683" />
         <entry filesetId="9685" />
       </exclude>
-      <jreBundle jdkProviderId="JBR" release="21/21-b212.1" usePack200="false" overrideJdkRelease="true">
+      <jreBundle jdkProviderId="Zulu" release="21/21.0.13" usePack200="false" overrideJdkRelease="true">
         <modules>
           <jmodDirectory location="${compiler:BASEDIR}/mcidasv/release/mcvjre-jmods/linux-amd64/" />
         </modules>
