@@ -52,10 +52,16 @@ import visad.VisADException;
 
 
 import java.awt.Dimension;
+import java.awt.event.ActionEvent;
+import java.awt.event.ActionListener;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
 
 import java.rmi.RemoteException;
 
 import javax.swing.JTable;
+import javax.swing.JViewport;
+import javax.swing.Timer;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.JTableHeader;
 
@@ -110,11 +116,102 @@ public class SoundingTable extends JTable {
     /** units of the input to the cs */
     private Unit[] csUnits;
 
+    /** Prevent recursive column-width updates during layout */
+    private boolean updatingColumnWidths = false;
+
+    /** Last viewport width used for automatic column sizing */
+    private int lastViewportWidth = -1;
+
+    /** Minimum width used when automatically fitting columns to the viewport */
+    private static final int AUTO_MIN_COLUMN_WIDTH = 75;
+
+    /** Minimum width allowed when the user manually drags a column divider */
+    private static final int USER_MIN_COLUMN_WIDTH = 40;
+
+    /** Timer to debounce window resize events */
+    private Timer resizeTimer;
+
     /**
      * Create a new sounding table
      * @param display  the associated DisplayControl
      */
     public SoundingTable(DisplayControlImpl display) {}
+
+    /**
+     * Determine whether the table should expand to fill its viewport.
+     * When the viewport is narrower than the combined minimum column widths,
+     * allow the table to retain its full width and use horizontal scrolling.
+     */
+    @Override
+    public boolean getScrollableTracksViewportWidth() {
+        if (getParent() instanceof JViewport) {
+            int totalWidth = 0;
+            for (int i = 0; i < getColumnModel().getColumnCount(); i++) {
+                totalWidth += getColumnModel().getColumn(i).getWidth();
+            }
+            return ((JViewport) getParent()).getExtentSize().width >= totalWidth;
+        }
+        return super.getScrollableTracksViewportWidth();
+    }
+
+    /**
+     * Standard layout pass without continuous intermediate jitter.
+     */
+    @Override
+    public void doLayout() {
+        super.doLayout();
+    }
+
+    /**
+     * Distribute available viewport width across the columns without allowing
+     * any column to become narrower than its minimum width.
+     */
+    private void updateColumnWidths() {
+        if (updatingColumnWidths
+                || !(getParent() instanceof JViewport)
+                || getColumnModel().getColumnCount() == 0) {
+            return;
+        }
+
+        updatingColumnWidths = true;
+        try {
+            int columnCount = getColumnModel().getColumnCount();
+            int minTotalWidth = 0;
+
+            for (int i = 0; i < columnCount; i++) {
+                minTotalWidth += AUTO_MIN_COLUMN_WIDTH;
+            }
+
+            int viewportWidth =
+                    ((JViewport) getParent()).getExtentSize().width;
+
+            // Do not overwrite widths changed by the user dragging a column
+            // divider. Recalculate only when the viewport itself is resized.
+            if (viewportWidth == lastViewportWidth) {
+                return;
+            }
+            lastViewportWidth = viewportWidth;
+
+            int extraWidth = Math.max(0, viewportWidth - minTotalWidth);
+            int baseExtraWidth = extraWidth / columnCount;
+            int remainder = extraWidth % columnCount;
+
+            for (int i = 0; i < columnCount; i++) {
+                int width = AUTO_MIN_COLUMN_WIDTH + baseExtraWidth;
+
+                if (i < remainder) {
+                    width++;
+                }
+
+                if (getColumnModel().getColumn(i).getWidth() != width) {
+                    getColumnModel().getColumn(i).setPreferredWidth(width);
+                    getColumnModel().getColumn(i).setWidth(width);
+                }
+            }
+        } finally {
+            updatingColumnWidths = false;
+        }
+    }
 
     /**
      * Set the soundings shown in this table
@@ -155,6 +252,27 @@ public class SoundingTable extends JTable {
         }
         currSounding = index;
         setSounding(soundings[currSounding]);
+    }
+
+    /**
+     * Apply minimum widths after the TableSorter has installed the table model.
+     * Setting the model can recreate JTable's TableColumn objects, so minimum
+     * widths configured during initial setup may otherwise be lost.
+     */
+    private void configureColumnWidths() {
+        for (int i = 0; i < getColumnModel().getColumnCount(); i++) {
+            getColumnModel().getColumn(i).setMinWidth(USER_MIN_COLUMN_WIDTH);
+            getColumnModel().getColumn(i).setPreferredWidth(
+                    AUTO_MIN_COLUMN_WIDTH);
+            getColumnModel().getColumn(i).setWidth(AUTO_MIN_COLUMN_WIDTH);
+        }
+
+        // The table model update resets the column widths, so allow the
+        // next layout pass to distribute the available viewport width again.
+        lastViewportWidth = -1;
+
+        revalidate();
+        repaint();
     }
 
     /**
@@ -227,6 +345,10 @@ public class SoundingTable extends JTable {
             }
         }
         sorter.setTableModel(model);
+
+        // TableSorter may recreate the table columns when the model changes.
+        // Reapply the minimum widths after that operation.
+        configureColumnWidths();
     }
 
     /**
@@ -301,8 +423,50 @@ public class SoundingTable extends JTable {
             header.setToolTipText("Click to sort");
             sorter.setTableHeader(getTableHeader());
             setModel(sorter);
-            setAutoResizeMode(JTable.AUTO_RESIZE_SUBSEQUENT_COLUMNS);
-            setPreferredScrollableViewportSize(new Dimension(400, 200));
+            // Manage column widths explicitly so columns never shrink below
+            // their minimum widths when the viewport becomes narrow.
+            setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+
+            // Set initial widths; the lower minimum permits manual resizing.
+            for (int i = 0; i < columnNames.length; i++) {
+                getColumnModel().getColumn(i).setMinWidth(USER_MIN_COLUMN_WIDTH);
+                getColumnModel().getColumn(i).setPreferredWidth(
+                        AUTO_MIN_COLUMN_WIDTH);
+                getColumnModel().getColumn(i).setWidth(AUTO_MIN_COLUMN_WIDTH);
+            }
+
+            // Initialize debounced resize timer (150ms delay)
+            resizeTimer = new Timer(150, new ActionListener() {
+                @Override
+                public void actionPerformed(ActionEvent e) {
+                    if (getParent() instanceof JViewport) {
+                        int currentViewportWidth = ((JViewport) getParent()).getExtentSize().width;
+                        if (currentViewportWidth != lastViewportWidth) {
+                            lastViewportWidth = currentViewportWidth;
+                            updateColumnWidths();
+                            revalidate();
+                            repaint();
+                        }
+                    }
+                }
+            });
+            resizeTimer.setRepeats(false);
+
+            addComponentListener(new ComponentAdapter() {
+                @Override
+                public void componentResized(ComponentEvent e) {
+                    if (getParent() instanceof JViewport) {
+                        int currentViewportWidth = ((JViewport) getParent()).getExtentSize().width;
+                        // Only trigger the timer if the actual window/viewport width changed.
+                        // This prevents manual column divider dragging from triggering a reset.
+                        if (currentViewportWidth != lastViewportWidth) {
+                            resizeTimer.restart();
+                        }
+                    }
+                }
+            });
+
+            setPreferredScrollableViewportSize(new Dimension(600, 200));
             getTableHeader().setReorderingAllowed(false);
         }
     }
