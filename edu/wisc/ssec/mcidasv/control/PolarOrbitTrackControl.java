@@ -56,6 +56,7 @@ import java.awt.event.ActionListener;
 import java.awt.event.ItemEvent;
 import java.rmi.RemoteException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
@@ -194,6 +195,9 @@ public class PolarOrbitTrackControl extends DisplayControlImpl {
     private int curAngle = GroundStation.DEFAULT_ANTENNA_ANGLE;
     private int curElevation = 0;
     private static final double LABEL_DISTANCE_THRESHOLD = 2.5d;
+
+    /** How far short of a meridian, in degrees, a split line stops. */
+    private static final float MERIDIAN_MARGIN = 0.001f;
     
     // Valid range for custom ground station elevation
     private static final int MIN_ELEVATION = -500;
@@ -907,10 +911,7 @@ public class PolarOrbitTrackControl extends DisplayControlImpl {
                                       int width)
         throws VisADException, RemoteException
     {
-        Gridded2DSet g2dset = new Gridded2DSet(LatitudeLongitudeTuple,
-                                               points,
-                                               pointCount);
-        SampledSet[] sampledSets = new SampledSet[] { g2dset };
+        SampledSet[] sampledSets = splitAtMeridians(points, pointCount);
         UnionSet unionSet = new UnionSet(sampledSets);
         CurveDrawer lines = new CurveDrawer(unionSet);
         lines.setLineStyle(lineStyle);
@@ -919,6 +920,108 @@ public class PolarOrbitTrackControl extends DisplayControlImpl {
         displayable.addDisplayable(lines);
         displayable.setColor(color);
         displayable.setLineWidth(width);
+    }
+
+    /**
+     * Breaks a line into separate pieces wherever it crosses the 180 or 0
+     * degree meridian, so that no piece spans either one. See
+     * https://mcidas.ssec.wisc.edu/inquiry-v/?inquiry=3199
+     *
+     * <p>Depending on the projection, the display works in longitudes of
+     * either -180 to 180 or 0 to 360. A line segment that joins points on
+     * either side of where those values wrap around is drawn clear across
+     * the map when Fast Rendering is on, and is dropped altogether, leaving
+     * a gap, when it is off. Each piece made here stops just short of the
+     * meridian, at the latitude where the line crosses it, so neither happens
+     * and the pieces still meet.
+     *
+     * @param points Latitudes in {@code points[0]} and longitudes in
+     *               {@code points[1]}, in degrees.
+     * @param pointCount Number of points to use.
+     *
+     * @return One set for each piece of the line.
+     *
+     * @throws VisADException if a set could not be created.
+     */
+    private static SampledSet[] splitAtMeridians(float[][] points,
+                                                 int pointCount)
+        throws VisADException
+    {
+        List<SampledSet> pieces = new ArrayList<>();
+        // a piece can gain a point at each end
+        float[] lats = new float[pointCount + 2];
+        float[] lons = new float[pointCount + 2];
+        int n = 0;
+        float prevLat = Float.NaN;
+        float prevLon = Float.NaN;
+
+        for (int i = 0; i < pointCount; i++) {
+            float lat = points[0][i];
+            // -180 up to, but not including, 180
+            double rawLon = points[1][i];
+            float lon = (float) (rawLon - 360.0 * Math.floor((rawLon + 180.0) / 360.0));
+
+            if (i > 0) {
+                float step = lon - prevLon;
+                // where this piece stops and the next one starts
+                float stopLon = Float.NaN;
+                float startLon = Float.NaN;
+                // how far from the previous point to this one the crossing is
+                float fraction = 0.0f;
+
+                if (Math.abs(step) > 180.0f) {
+                    // the short way round is across the 180 degree meridian
+                    if (prevLon < 0.0f) {
+                        fraction = (-180.0f - prevLon) / (step - 360.0f);
+                        stopLon = -180.0f + MERIDIAN_MARGIN;
+                        startLon = 180.0f - MERIDIAN_MARGIN;
+                    } else {
+                        fraction = (180.0f - prevLon) / (step + 360.0f);
+                        stopLon = 180.0f - MERIDIAN_MARGIN;
+                        startLon = -180.0f + MERIDIAN_MARGIN;
+                    }
+                } else if ((prevLon < 0.0f) != (lon < 0.0f)) {
+                    // across the 0 degree meridian
+                    fraction = -prevLon / step;
+                    stopLon = (prevLon < 0.0f) ? -MERIDIAN_MARGIN : MERIDIAN_MARGIN;
+                    startLon = -stopLon;
+                }
+
+                if (!Float.isNaN(stopLon)) {
+                    float crossingLat = prevLat + fraction * (lat - prevLat);
+                    lats[n] = crossingLat;
+                    lons[n] = stopLon;
+                    n++;
+                    pieces.add(makeLine(lats, lons, n));
+                    lats[0] = crossingLat;
+                    lons[0] = startLon;
+                    n = 1;
+                }
+            }
+
+            lats[n] = lat;
+            lons[n] = lon;
+            n++;
+            prevLat = lat;
+            prevLon = lon;
+        }
+
+        if (pieces.isEmpty() || (n > 1)) {
+            pieces.add(makeLine(lats, lons, n));
+        }
+        return pieces.toArray(new SampledSet[0]);
+    }
+
+    /**
+     * Makes a line from the first {@code count} latitudes and longitudes.
+     */
+    private static Gridded2DSet makeLine(float[] lats, float[] lons, int count)
+        throws VisADException
+    {
+        float[][] samples = {
+            Arrays.copyOf(lats, count), Arrays.copyOf(lons, count)
+        };
+        return new Gridded2DSet(LatitudeLongitudeTuple, samples, count);
     }
     
     /* (non-Javadoc)
@@ -1071,11 +1174,7 @@ public class PolarOrbitTrackControl extends DisplayControlImpl {
         
         CurveDrawer coverageCircle = null;
         try {
-            Gridded2DSet circle = new Gridded2DSet(LatitudeLongitudeTuple,
-                latlon, npts);
-            SampledSet[] set = new SampledSet[1];
-            set[0] = circle;
-            UnionSet uset = new UnionSet(set);
+            UnionSet uset = new UnionSet(splitAtMeridians(latlon, npts));
             coverageCircle = new CurveDrawer(uset);
             coverageCircle.setLineWidth(gs.getLineWidth());
             coverageCircle.setLineStyle(gs.getLineStyle());
