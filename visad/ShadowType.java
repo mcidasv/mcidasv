@@ -4306,7 +4306,11 @@ System.out.println("adjusted flow values = " + flow_values[0][0] + " " +
                       for (int k=0; k< array_s[j].length; k++) {
                         VisADGeometryArray arr = array_s[j][k];
                         if (arr != null) {
-                          if (adjust) {
+                          // lines are cut at the seams of a projection
+                          // whether or not the rest is adjusted, as they
+                          // are otherwise drawn across the display [3199]
+                          if (adjust || arr instanceof VisADLineArray ||
+                              arr instanceof VisADLineStripArray) {
                             arr = arr.adjustLongitude(renderer);
                             arr = arr.adjustSeam(renderer);
                           }
