@@ -56,6 +56,7 @@ import java.awt.event.ActionListener;
 import java.awt.event.ItemEvent;
 import java.rmi.RemoteException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
@@ -99,6 +100,7 @@ import ucar.unidata.ui.FontSelector;
 import ucar.unidata.util.GuiUtils;
 import ucar.unidata.util.IOUtil;
 import ucar.unidata.util.Msg;
+import ucar.unidata.view.geoloc.MapProjectionDisplay;
 import ucar.unidata.view.geoloc.NavigatedDisplay;
 import ucar.visad.UtcDate;
 import ucar.visad.Util;
@@ -121,6 +123,7 @@ import visad.VisADException;
 import visad.georef.EarthLocation;
 import visad.georef.EarthLocationTuple;
 import visad.georef.LatLonTuple;
+import visad.georef.MapProjection;
 
 /**
  * {@link DisplayControlImpl} with some McIDAS-V specific extensions.
@@ -194,6 +197,19 @@ public class PolarOrbitTrackControl extends DisplayControlImpl {
     private int curAngle = GroundStation.DEFAULT_ANTENNA_ANGLE;
     private int curElevation = 0;
     private static final double LABEL_DISTANCE_THRESHOLD = 2.5d;
+
+    /** How far short of a meridian, in degrees, a split line stops. */
+    private static final float MERIDIAN_MARGIN = 0.001f;
+
+    /**
+     * A line segment is taken to cross the seam of the map projection when
+     * the display puts its middle further than this fraction of its length
+     * from where the middle of a straight segment would be.
+     */
+    private static final double SEAM_TEST_RATIO = 0.25;
+
+    /** Number of halvings used to find where a segment meets the seam. */
+    private static final int SEAM_SEARCH_STEPS = 24;
     
     // Valid range for custom ground station elevation
     private static final int MIN_ELEVATION = -500;
@@ -899,18 +915,16 @@ public class PolarOrbitTrackControl extends DisplayControlImpl {
         }
     }
     
-    private static void drawSwathLine(float[][] points,
-                                      int pointCount,
-                                      int lineStyle,
-                                      CompositeDisplayable displayable,
-                                      Color color,
-                                      int width)
+    private void drawSwathLine(float[][] points,
+                               int pointCount,
+                               int lineStyle,
+                               CompositeDisplayable displayable,
+                               Color color,
+                               int width)
         throws VisADException, RemoteException
     {
-        Gridded2DSet g2dset = new Gridded2DSet(LatitudeLongitudeTuple,
-                                               points,
-                                               pointCount);
-        SampledSet[] sampledSets = new SampledSet[] { g2dset };
+        SampledSet[] sampledSets =
+            splitLine(points, pointCount, getDisplayProjection());
         UnionSet unionSet = new UnionSet(sampledSets);
         CurveDrawer lines = new CurveDrawer(unionSet);
         lines.setLineStyle(lineStyle);
@@ -919,6 +933,265 @@ public class PolarOrbitTrackControl extends DisplayControlImpl {
         displayable.addDisplayable(lines);
         displayable.setColor(color);
         displayable.setLineWidth(width);
+    }
+
+    /**
+     * @return The map projection of the display this layer is in, or
+     *         {@code null} if it has none (the globe, for example).
+     */
+    private MapProjection getDisplayProjection() {
+        NavigatedDisplay display = getNavigatedDisplay();
+        if (display instanceof MapProjectionDisplay) {
+            return ((MapProjectionDisplay) display).getMapProjection();
+        }
+        return null;
+    }
+
+    /**
+     * Breaks a line into separate pieces so that it can be drawn without
+     * either streaks across the map or gaps, whether or not Fast Rendering
+     * is on. See https://mcidas.ssec.wisc.edu/inquiry-v/?inquiry=3199
+     *
+     * <p>With Fast Rendering on, a line segment that joins points on either
+     * side of the seam of the map projection is drawn clear across the map.
+     * With it off, a segment whose ends are on either side of where the
+     * display's longitudes wrap around (180 or 0 degrees, depending on the
+     * projection) is dropped altogether, leaving a gap. The pieces made here
+     * stop at each of those places, on their own side of it, and still meet.
+     *
+     * @param points Latitudes in {@code points[0]} and longitudes in
+     *               {@code points[1]}, in degrees.
+     * @param pointCount Number of points to use.
+     * @param projection Map projection of the display. May be {@code null}.
+     *
+     * @return One set for each piece of the line.
+     *
+     * @throws VisADException if a set could not be created.
+     */
+    private static SampledSet[] splitLine(float[][] points,
+                                          int pointCount,
+                                          MapProjection projection)
+        throws VisADException
+    {
+        List<float[][]> pieces = splitAtMeridians(points, pointCount);
+        if (projection != null) {
+            pieces = splitAtSeam(pieces, projection);
+        }
+        SampledSet[] sets = new SampledSet[pieces.size()];
+        for (int i = 0; i < sets.length; i++) {
+            float[][] piece = pieces.get(i);
+            sets[i] = new Gridded2DSet(LatitudeLongitudeTuple, piece, piece[0].length);
+        }
+        return sets;
+    }
+
+    /**
+     * Breaks a line wherever it crosses the 180 or 0 degree meridian. Each
+     * piece stops just short of the meridian, at the latitude where the line
+     * crosses it.
+     *
+     * @param points Latitudes in {@code points[0]} and longitudes in
+     *               {@code points[1]}, in degrees.
+     * @param pointCount Number of points to use.
+     *
+     * @return The pieces, in the same form as {@code points}, with
+     *         longitudes from -180 up to 180.
+     */
+    private static List<float[][]> splitAtMeridians(float[][] points,
+                                                    int pointCount)
+    {
+        List<float[][]> pieces = new ArrayList<>();
+        // a piece can gain a point at each end
+        float[] lats = new float[pointCount + 2];
+        float[] lons = new float[pointCount + 2];
+        int n = 0;
+        float prevLat = Float.NaN;
+        float prevLon = Float.NaN;
+
+        for (int i = 0; i < pointCount; i++) {
+            float lat = points[0][i];
+            // -180 up to, but not including, 180
+            double rawLon = points[1][i];
+            float lon = (float) (rawLon - 360.0 * Math.floor((rawLon + 180.0) / 360.0));
+
+            if (i > 0) {
+                float step = lon - prevLon;
+                // where this piece stops and the next one starts
+                float stopLon = Float.NaN;
+                float startLon = Float.NaN;
+                // how far from the previous point to this one the crossing is
+                float fraction = 0.0f;
+
+                if (Math.abs(step) > 180.0f) {
+                    // the short way round is across the 180 degree meridian
+                    if (prevLon < 0.0f) {
+                        fraction = (-180.0f - prevLon) / (step - 360.0f);
+                        stopLon = -180.0f + MERIDIAN_MARGIN;
+                        startLon = 180.0f - MERIDIAN_MARGIN;
+                    } else {
+                        fraction = (180.0f - prevLon) / (step + 360.0f);
+                        stopLon = 180.0f - MERIDIAN_MARGIN;
+                        startLon = -180.0f + MERIDIAN_MARGIN;
+                    }
+                } else if ((prevLon < 0.0f) != (lon < 0.0f)) {
+                    // across the 0 degree meridian
+                    fraction = -prevLon / step;
+                    stopLon = (prevLon < 0.0f) ? -MERIDIAN_MARGIN : MERIDIAN_MARGIN;
+                    startLon = -stopLon;
+                }
+
+                if (!Float.isNaN(stopLon)) {
+                    float crossingLat = prevLat + fraction * (lat - prevLat);
+                    lats[n] = crossingLat;
+                    lons[n] = stopLon;
+                    n++;
+                    pieces.add(makeLine(lats, lons, n));
+                    lats[0] = crossingLat;
+                    lons[0] = startLon;
+                    n = 1;
+                }
+            }
+
+            lats[n] = lat;
+            lons[n] = lon;
+            n++;
+            prevLat = lat;
+            prevLon = lon;
+        }
+
+        if (pieces.isEmpty() || (n > 1)) {
+            pieces.add(makeLine(lats, lons, n));
+        }
+        return pieces;
+    }
+
+    /**
+     * Breaks lines wherever they cross the seam of a map projection, which
+     * is where the projection puts neighboring places on opposite edges of
+     * the map. In the default World projection that is the 90 degrees East
+     * meridian. Each piece stops just short of the seam, on its own side.
+     *
+     * <p>The seam is found by asking the projection where it puts things,
+     * so this needs to be done again if the projection changes.
+     *
+     * @param lines Lines to break up, each with latitudes in {@code [0]}
+     *              and longitudes in {@code [1]}.
+     * @param projection Map projection of the display.
+     *
+     * @return The pieces, in the same form.
+     *
+     * @throws VisADException if the projection could not be applied.
+     */
+    private static List<float[][]> splitAtSeam(List<float[][]> lines,
+                                               MapProjection projection)
+        throws VisADException
+    {
+        int latIndex = projection.isLatLonOrder() ? 0 : 1;
+        int lonIndex = 1 - latIndex;
+        List<float[][]> pieces = new ArrayList<>();
+
+        for (float[][] line : lines) {
+            int count = line[0].length;
+            if (count < 2) {
+                pieces.add(line);
+                continue;
+            }
+
+            // where the projection puts each point, and the place midway
+            // between each point and the next
+            double[][] ends = new double[2][count];
+            double[][] middles = new double[2][count - 1];
+            for (int i = 0; i < count; i++) {
+                ends[latIndex][i] = line[0][i];
+                ends[lonIndex][i] = line[1][i];
+                if (i > 0) {
+                    middles[latIndex][i - 1] = (line[0][i - 1] + line[0][i]) / 2.0;
+                    middles[lonIndex][i - 1] = (line[1][i - 1] + line[1][i]) / 2.0;
+                }
+            }
+            ends = projection.fromReference(ends);
+            middles = projection.fromReference(middles);
+
+            float[] lats = new float[count + 2];
+            float[] lons = new float[count + 2];
+            lats[0] = line[0][0];
+            lons[0] = line[1][0];
+            int n = 1;
+
+            for (int i = 1; i < count; i++) {
+                double prevX = ends[0][i - 1];
+                double prevY = ends[1][i - 1];
+                double nextX = ends[0][i];
+                double nextY = ends[1][i];
+                double lengthSq = distanceSq(prevX, prevY, nextX, nextY);
+                double offSq = distanceSq(middles[0][i - 1], middles[1][i - 1],
+                    (prevX + nextX) / 2.0, (prevY + nextY) / 2.0);
+
+                // places the projection cannot show are left for VisAD to skip
+                if (Double.isFinite(lengthSq) && Double.isFinite(offSq)
+                    && (offSq > SEAM_TEST_RATIO * SEAM_TEST_RATIO * lengthSq)) {
+
+                    // Close in on the seam from both sides: low and high are
+                    // how far along the segment the last place found on each
+                    // side of it is.
+                    double latStep = line[0][i] - line[0][i - 1];
+                    double lonStep = line[1][i] - line[1][i - 1];
+                    double low = 0.0;
+                    double high = 1.0;
+                    double[][] place = new double[2][1];
+                    for (int step = 0; step < SEAM_SEARCH_STEPS; step++) {
+                        double fraction = (low + high) / 2.0;
+                        place[latIndex][0] = line[0][i - 1] + fraction * latStep;
+                        place[lonIndex][0] = line[1][i - 1] + fraction * lonStep;
+                        double[][] xy = projection.fromReference(place);
+                        double toPrev = distanceSq(xy[0][0], xy[1][0], prevX, prevY);
+                        double toNext = distanceSq(xy[0][0], xy[1][0], nextX, nextY);
+                        if (toPrev <= toNext) {
+                            low = fraction;
+                        } else {
+                            high = fraction;
+                        }
+                    }
+
+                    // Stop and start a little way back from the seam. The
+                    // display works in single precision, and for some
+                    // projections first adds 360 degrees to longitudes, so
+                    // anything closer can land on the wrong side. A segment
+                    // that runs along the seam is left out entirely.
+                    double margin = (Math.abs(lonStep) > MERIDIAN_MARGIN)
+                        ? MERIDIAN_MARGIN / Math.abs(lonStep) : 1.0;
+                    double stop = Math.max(0.0, low - margin);
+                    double start = Math.min(1.0, high + margin);
+
+                    lats[n] = (float) (line[0][i - 1] + stop * latStep);
+                    lons[n] = (float) (line[1][i - 1] + stop * lonStep);
+                    n++;
+                    pieces.add(makeLine(lats, lons, n));
+                    lats[0] = (float) (line[0][i - 1] + start * latStep);
+                    lons[0] = (float) (line[1][i - 1] + start * lonStep);
+                    n = 1;
+                }
+
+                lats[n] = line[0][i];
+                lons[n] = line[1][i];
+                n++;
+            }
+            pieces.add(makeLine(lats, lons, n));
+        }
+        return pieces;
+    }
+
+    private static double distanceSq(double x1, double y1, double x2, double y2) {
+        return ((x2 - x1) * (x2 - x1)) + ((y2 - y1) * (y2 - y1));
+    }
+
+    /**
+     * Makes a line from the first {@code count} latitudes and longitudes.
+     */
+    private static float[][] makeLine(float[] lats, float[] lons, int count) {
+        return new float[][] {
+            Arrays.copyOf(lats, count), Arrays.copyOf(lons, count)
+        };
     }
     
     /* (non-Javadoc)
@@ -1071,11 +1344,8 @@ public class PolarOrbitTrackControl extends DisplayControlImpl {
         
         CurveDrawer coverageCircle = null;
         try {
-            Gridded2DSet circle = new Gridded2DSet(LatitudeLongitudeTuple,
-                latlon, npts);
-            SampledSet[] set = new SampledSet[1];
-            set[0] = circle;
-            UnionSet uset = new UnionSet(set);
+            UnionSet uset = new UnionSet(
+                splitLine(latlon, npts, getDisplayProjection()));
             coverageCircle = new CurveDrawer(uset);
             coverageCircle.setLineWidth(gs.getLineWidth());
             coverageCircle.setLineStyle(gs.getLineStyle());
@@ -1941,7 +2211,36 @@ public class PolarOrbitTrackControl extends DisplayControlImpl {
     @Override
     public void projectionChanged() {
         super.projectionChanged();
-        applyDisplayableLevels();
+        // The lines are split at the seam of the projection, which has
+        // probably moved [3199]. Nothing to redo if not yet drawn.
+        if (trackDsp != null) {
+            redrawAll();
+            redrawCoverageCircles();
+        } else {
+            applyDisplayableLevels();
+        }
+    }
+
+    /**
+     * Draws the coverage circle of every plotted ground station again,
+     * keeping each station's label on top of its circle.
+     */
+    private void redrawCoverageCircles() {
+        for (GroundStation gs : new ArrayList<>(stationToCurve.keySet())) {
+            try {
+                CurveDrawer oldCircle = stationToCurve.get(gs);
+                TextDisplayable label = stationToText.get(gs);
+                CurveDrawer newCircle = makeCoverageCircle(gs);
+                removeDisplayable(oldCircle);
+                addDisplayable(newCircle);
+                if (label != null) {
+                    removeDisplayable(label);
+                    addDisplayable(label);
+                }
+            } catch (RemoteException | VisADException e) {
+                logger.error("Problem redrawing coverage circle", e);
+            }
+        }
     }
     
     public void setAntColor(Color c) {
