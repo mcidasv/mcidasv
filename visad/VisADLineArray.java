@@ -192,6 +192,50 @@ public class VisADLineArray extends VisADGeometryArray {
     return array;
   }
 
+  /** stop any vectors crossing seams of map projections, defined by
+      display-side CoordinateSystems, on the near side of the seam, so
+      there are as many vectors as before; this is for vectors drawn
+      from a location toward another that may be across a seam, such
+      as the pieces of a contour line on either side of its label,
+      however few they are [McIDAS-V Inquiry 3199] */
+  public VisADLineArray stopAtSeam(DataRenderer renderer)
+         throws VisADException {
+    CoordinateSystem coord_sys = renderer.getDisplayCoordinateSystem();
+    if (coord_sys == null ||
+        coord_sys instanceof SphericalCoordinateSystem ||
+        coord_sys instanceof CylindricalCoordinateSystem ||
+        coordinates == null) {
+      return this;
+    }
+
+    int nseg = coordinates.length / 6;
+    if (nseg == 0) return this;
+    int[] firsts = new int[nseg];
+    for (int i=0; i<nseg; i++) firsts[i] = 2 * i;
+    float[][] cuts = findSeamCuts(coord_sys, coordinates, firsts, nseg);
+    if (cuts == null) return this;
+
+    int color_length = 0;
+    if (colors != null) {
+      color_length = 3;
+      if (colors.length != coordinates.length) color_length = 4;
+    }
+    VisADLineArray array = new VisADLineArray();
+    array.vertexCount = vertexCount;
+    array.coordinates = (float[]) coordinates.clone();
+    if (colors != null) array.colors = (byte[]) colors.clone();
+    for (int i=0; i<nseg; i++) {
+      if (cuts[i] == null) continue;
+      System.arraycopy(cuts[i], 0, array.coordinates, 6 * i + 3, 3);
+      if (colors != null) {
+        int cj = 2 * color_length * i;
+        mixColors(colors, cj, cj + color_length, color_length, cuts[i][3],
+                  array.colors, cj + color_length);
+      }
+    }
+    return array;
+  }
+
   /** find the vectors that cross a seam of a display-side
       CoordinateSystem and where to cut them; firsts holds the index
       of the first vertex of each of the nseg vectors, the second
@@ -218,13 +262,7 @@ public class VisADLineArray extends VisADGeometryArray {
 
     // a coordinate that is an angle goes the short way round, however
     // the CoordinateSystem happens to number it (0 to 360, say)
-    double[] turns = {0.0, 0.0, 0.0};
-    Unit[] units = coord_sys.getCoordinateSystemUnits();
-    for (int k=0; k<3; k++) {
-      if (units == null || k >= units.length || units[k] == null) continue;
-      if (units[k].equals(CommonUnit.degree)) turns[k] = 360.0;
-      else if (units[k].equals(CommonUnit.radian)) turns[k] = 2.0 * Math.PI;
-    }
+    double[] turns = seamTurns(coord_sys);
 
     // TEST: a vector is a straight line in the display, but what it
     // stands for is the path between its ends on the other side of
@@ -361,6 +399,20 @@ public class VisADLineArray extends VisADGeometryArray {
       }
     }
     return cuts;
+  }
+
+  /** for each of the three coordinates of a display-side
+      CoordinateSystem, the size of a full turn if it is an angle
+      and zero if it is not */
+  static double[] seamTurns(CoordinateSystem coord_sys) {
+    double[] turns = {0.0, 0.0, 0.0};
+    Unit[] units = coord_sys.getCoordinateSystemUnits();
+    for (int k=0; k<3; k++) {
+      if (units == null || k >= units.length || units[k] == null) continue;
+      if (units[k].equals(CommonUnit.degree)) turns[k] = 360.0;
+      else if (units[k].equals(CommonUnit.radian)) turns[k] = 2.0 * Math.PI;
+    }
+    return turns;
   }
 
   /** set the color at index k of cols to the color the given fraction

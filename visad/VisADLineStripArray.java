@@ -67,6 +67,23 @@ public class VisADLineStripArray extends VisADGeometryArray {
       [McIDAS-V Inquiry 3199] */
   public VisADGeometryArray adjustSeam(DataRenderer renderer)
          throws VisADException {
+    if (coordinates == null) return this;
+
+    int len = coordinates.length / 3;
+
+    // WLH 15 March 2000
+    if (len < 6) return this;
+
+    return cutSeam(renderer);
+  }
+
+  /** the same as adjustSeam(), but for however few points; this is
+      for lines that follow a path on the other side of the
+      display-side CoordinateSystem, such as contours, and not for
+      lines that are drawn in the display, such as a box
+      [McIDAS-V Inquiry 3199] */
+  public VisADGeometryArray cutSeam(DataRenderer renderer)
+         throws VisADException {
     CoordinateSystem coord_sys = renderer.getDisplayCoordinateSystem();
     // DRM 19 March 2002
     //if (coord_sys == null || coord_sys instanceof SphericalCoordinateSystem) {
@@ -78,9 +95,6 @@ public class VisADLineStripArray extends VisADGeometryArray {
     }
 
     int len = coordinates.length / 3;
-
-    // WLH 15 March 2000
-    if (len < 6) return this;
 
     // the first vertex of each vector, strip by strip
     int[] firsts = new int[len];

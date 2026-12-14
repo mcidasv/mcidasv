@@ -4289,8 +4289,16 @@ System.out.println("adjusted flow values = " + flow_values[0][0] + " " +
               // to contour and return false;
               if (haveSingleValue && singleValueAsTexture) return false;
 
+              // lines through the grid boxes on a seam of a projection
+              // are otherwise drawn across the display [3199]
+              Set contour_set = spatial_set;
+              if (!fill) {
+                contour_set = Gridded3DSeamSet.make(spatial_set,
+                    renderer.getDisplayCoordinateSystem());
+              }
+
               visad.util.Trace.call1("ShadowType:makeIsoLines");
-              VisADGeometryArray[][] array_s = spatial_set.makeIsoLines(levs,
+              VisADGeometryArray[][] array_s = contour_set.makeIsoLines(levs,
                   lowhibase[0], lowhibase[1], lowhibase[2], display_values[i],
                   color_values, swap, doStyle[0], fill, smap, scale_a,
                   label_size, sphericalDisplayCS);
@@ -4300,19 +4308,36 @@ System.out.println("adjusted flow values = " + flow_values[0][0] + " " +
               // so have to return true.
               if (array_s == null) return anyContourCreated;
                 boolean adjust = getAdjustProjectionSeam();
+                // lines are cut at the seams of a projection whether or
+                // not the rest is adjusted, and however short they are,
+                // as they are otherwise drawn across the display [3199]
+                boolean cut = (renderer.getDisplayCoordinateSystem() != null);
                 // make necessary adjustments
                 for (int j = 0; j < array_s.length; j++) {
                    if (array_s[j] != null) {
                       for (int k=0; k< array_s[j].length; k++) {
                         VisADGeometryArray arr = array_s[j][k];
                         if (arr != null) {
-                          // lines are cut at the seams of a projection
-                          // whether or not the rest is adjusted, as they
-                          // are otherwise drawn across the display [3199]
-                          if (adjust || arr instanceof VisADLineArray ||
-                              arr instanceof VisADLineStripArray) {
+                          if (cut && arr instanceof VisADLineStripArray) {
+                            arr = ((VisADLineStripArray) arr).cutSeam(renderer);
+                          }
+                          else if (adjust) {
                             arr = arr.adjustLongitude(renderer);
                             arr = arr.adjustSeam(renderer);
+                          }
+                          if (cut && arr instanceof ContourLabelGeometry) {
+                            // the pieces of line on either side of a
+                            // label run from the line toward the label
+                            ContourLabelGeometry lbl =
+                              (ContourLabelGeometry) arr;
+                            if (lbl.expSegLeft != null) {
+                              lbl.expSegLeft =
+                                lbl.expSegLeft.stopAtSeam(renderer);
+                            }
+                            if (lbl.expSegRight != null) {
+                              lbl.expSegRight =
+                                lbl.expSegRight.stopAtSeam(renderer);
+                            }
                           }
                           arr = arr.removeMissing();
                         }
