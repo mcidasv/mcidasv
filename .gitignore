@@ -34,3 +34,7 @@ build/*
 signing/*
 *.env
 
+
+# personal, uncommitted Claude Code instructions and settings
+CLAUDE.local.md
+.claude/settings.local.json

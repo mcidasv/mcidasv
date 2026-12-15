@@ -48,8 +48,50 @@ All dependencies are checked-in JARs in `lib/share` (platform natives in `lib/na
 The repo root is itself the Java source root; `javac` runs over all of it. Three package trees matter:
 
 - `edu/wisc/ssec/mcidasv/` — McIDAS-V proper. Packaged into `mcidasv-<ver>.jar`.
-- `ucar/` and `visad/` — **patched copies of individual IDV and VisAD classes**, packaged into `local-idv-<ver>.jar`, which is placed ahead of `idv.jar`/`visad.jar` on the classpath so these versions win. When a fix has to be made inside an IDV/VisAD class, the convention is to copy that class here and modify it. Before editing an IDV/VisAD class's behavior, check whether an override already exists in these trees. A stale override can also silently mask changes after an IDV/VisAD jar upgrade.
+- `ucar/` and `visad/` — **local overrides**: patched copies of individual IDV (`ucar/unidata/`), netcdf-java (`ucar/nc2/`), and VisAD (`visad/`) classes, packaged into `local-idv-<ver>.jar`, which is placed ahead of the upstream jars on the classpath so these versions win. See "Local overrides" below.
 - `edu/wisc/ssec/mcidas/adde/` — ADDE protocol overrides.
+
+### Upstream source repos (VisAD, IDV, netcdf-java)
+
+Only the compiled jars are in this repo, but you will often need upstream source to understand or override behavior. By convention, the upstream repos are cloned as siblings of the McIDAS-V checkout. They are reference material, not part of McIDAS-V: don't edit, build, or commit in them as part of McIDAS-V work.
+
+| Dependency  | Location         | Clone from                                  | Source root                    | Jar in `lib/share`                |
+|-------------|------------------|---------------------------------------------|--------------------------------|-----------------------------------|
+| VisAD       | `../visad`       | `https://github.com/visad/visad.git`        | `core/src/` (e.g. `core/src/visad/FlatField.java`) | `visad-<visad.version>.jar` |
+| IDV         | `../IDV`         | `https://github.com/Unidata/IDV.git`        | `src/` (e.g. `src/ucar/unidata/idv/IntegratedDataViewer.java`) | `idv-<idv.version>.jar` |
+| netcdf-java | `../netcdf-java` | `https://github.com/Unidata/netcdf-java.git` | per Gradle module, e.g. `cdm/core/src/main/java/` | `ncIdv-<ncidv.version>.jar` (bundled by IDV), `cdm-core-*.jar` |
+
+To find a class: check for a local override in this repo first, then search the sibling repo (e.g. `find ../IDV/src -name Foo.java`). If a sibling directory is missing, tell the user and offer to clone it there (`git clone <url> ../IDV`); don't clone it somewhere else or silently fall back to decompiling the jar. The jar versions are the `*.version` properties near the top of `build.xml`. A sibling checkout may be on a different branch or commit than the jar was built from, so if exact behavior matters, check which branch the sibling is on (e.g. `../visad` is often on a feature branch) and say so.
+
+`build.xml` itself depends on `../IDV` in one place: `idvlib.dir` (`../IDV/lib`), used by the `singlejar` target.
+
+### Local overrides
+
+When a fix has to be made inside an IDV, VisAD, or netcdf-java class, copy that class into this repo at the same package path and modify it here. Follow this process:
+
+1. **Check for an existing override first** (e.g. `ls ucar/unidata/idv/ui/Foo.java`). If one exists, work on it; don't re-copy over it.
+2. **Bring in the latest copy, unaltered.** Update the sibling repo (`git -C ../IDV pull`) and copy the `.java` file byte-for-byte: keep the upstream license header (do not add the McIDAS-V header), formatting, and line endings exactly as they are.
+3. **Commit it by itself as a "Clean override"**, with no other changes in the commit. The commit message body must record exactly which upstream version was copied, since the file itself can't carry that information. Get it from the sibling repo, and confirm the file has no local modifications there:
+
+   ```
+   git -C ../IDV status --porcelain -- src/ucar/unidata/view/geoloc/LatLonAxisScaleInfo.java   # must print nothing
+   git -C ../IDV log -1 --format='%H %cs' -- src/ucar/unidata/view/geoloc/LatLonAxisScaleInfo.java
+   git -C ../IDV branch --show-current
+   ```
+
+   ```
+   Clean override: LatLonAxisScaleInfo.java from IDV [3238]
+
+   Upstream: https://github.com/Unidata/IDV
+   Path: src/ucar/unidata/view/geoloc/LatLonAxisScaleInfo.java
+   Commit: <full SHA of the last upstream commit that touched the file> (<date>)
+   Branch: master
+   ```
+
+   Use the SHA of the last commit that modified the file, not the sibling's `HEAD`; it stays meaningful as upstream moves on, and `git -C ../IDV log <sha>..origin/master -- <path>` then shows exactly what upstream has changed since the override was taken.
+4. **Then make the McIDAS-V changes in separate, later commits.** Mark each change in the override with a `McIDAS-V` comment explaining it, including the inquiry number where there is one, e.g. `// McIDAS-V [3238]: use the display's font scale instead of a fixed size`. For multi-line changes, bracket the block with `// McIDAS-V [3238] start: ...` and `// McIDAS-V [3238] end`. Mark removed upstream code too, either by commenting it out with a marker or by leaving a marker comment where it was. Don't reformat or reorganize upstream code you aren't changing, so the diff against upstream stays small.
+
+This keeps `git diff <clean-override-commit> -- <file>` an exact record of what McIDAS-V changed, and `grep -rn 'McIDAS-V' <file>` a quick index of it, which is what you need when upstream changes and the override has to be refreshed. When an IDV/VisAD/netcdf-java jar is upgraded, existing overrides can silently mask upstream fixes; for each override, use the recorded commit to check whether upstream has changed the file since, and if so redo the clean override (recording the new commit) and reapply the marked McIDAS-V changes.
 
 ### How McIDAS-V plugs into IDV
 
