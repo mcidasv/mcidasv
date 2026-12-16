@@ -8,6 +8,11 @@
     <property name="dist.dir" location="${base.dir}/dist" />
     <property name="lib.dir" location="${base.dir}/lib" />
     <property name="sharedlib.dir" location="${lib.dir}/share" />
+    <!-- Unit tests: sources in test/, test-only jars in lib/test (never copied to dist/). -->
+    <property name="test.src.dir" location="${base.dir}/test" />
+    <property name="testlib.dir" location="${lib.dir}/test" />
+    <property name="test.build.dir" location="${base.dir}/build/test-classes" />
+    <property name="test.reports.dir" location="${base.dir}/build/test-reports" />
     <property name="nativelib.dir" location="${lib.dir}/native" />
     <property name="linuxx86lib.dir" location="${lib.dir}/linux-i586" />
     <property name="linuxx64lib.dir" location="${lib.dir}/linux-amd64" />
@@ -245,6 +250,7 @@
     <!-- Use these properties to make changing the versions of related JARs
         (see SLF4J or Logback) a bit less tedious. -->
     <property name="slf4j.version" value="2.0.17" />
+    <property name="junit.version" value="6.1.3" />
     <property name="logback.version" value="1.5.18" />
     <property name="miglayout.version" value="11.4.2" />
     <property name="jogamp.version" value="2.5.0" />
@@ -596,6 +602,57 @@
         <mkdir dir="${build.dir}" />
     </target>
 
+    <!--
+    Unit tests (JUnit), in test/ with the same package layout as the main code.
+    Runs headless and needs no network, ADDE server or userpath. Tests that need
+    large sample data read its location from an environment variable and are
+    skipped when it isn't set. Reports go to build/test-reports.
+
+        ant test                                      # all tests
+        ant test -Dtest.select="-c edu.wisc.ssec.mcidasv.servermanager.EntryTransformsTest"
+    -->
+    <target name="test" depends="build" description="Compile and run the unit tests in test/">
+        <property name="junit.jar" location="${testlib.dir}/junit-platform-console-standalone-${junit.version}.jar" />
+
+        <delete dir="${test.build.dir}" failonerror="false" />
+        <mkdir dir="${test.build.dir}" />
+        <mkdir dir="${test.reports.dir}" />
+
+        <!-- build.dir comes first so the local overrides in ucar/ and visad/ win over the upstream jars, as in the app. -->
+        <path id="test.classpath">
+            <pathelement location="${build.dir}" />
+            <path refid="build.classpath" />
+            <pathelement location="${junit.jar}" />
+        </path>
+
+        <javac fork="true" srcdir="${test.src.dir}" destdir="${test.build.dir}" source="${source.ver}" target="${target.ver}"
+            debug="true" includeantruntime="false">
+            <compilerarg value="-Xlint:${xlint}" />
+            <classpath refid="test.classpath" />
+        </javac>
+        <!-- Small fixture files kept next to the tests (anything that isn't Java source). -->
+        <copy todir="${test.build.dir}">
+            <fileset dir="${test.src.dir}" excludes="**/*.java" />
+        </copy>
+
+        <pathconvert property="test.runtime.classpath" refid="test.classpath" />
+        <java jar="${junit.jar}" fork="true" failonerror="true">
+            <jvmarg value="-Djava.awt.headless=true" />
+            <arg value="execute" />
+            <arg value="--disable-banner" />
+            <arg value="--details=tree" />
+            <arg value="--class-path" />
+            <arg value="${test.build.dir}${path.separator}${test.runtime.classpath}" />
+            <arg value="--reports-dir" />
+            <arg value="${test.reports.dir}" />
+            <!-- Default: every test class in test/ (scanning only the test classes, not the whole app).
+                 Separate args, not one "line", so a checkout path with spaces stays one argument. -->
+            <arg value="--scan-class-path" unless:set="test.select" />
+            <arg value="${test.build.dir}" unless:set="test.select" />
+            <arg line="${test.select}" if:set="test.select" />
+        </java>
+    </target>
+
     <target name="gitupdate" description="Get the latest McIDAS-V source from Github.">
         <git-pull-rebase dir="${base.dir}" />
     </target>
@@ -659,6 +716,8 @@
             debug="${debug.flag}" deprecation="${deprecation.flag}" includeantruntime="false">
             <compilerarg value="-Xlint:${xlint}" />
             <classpath refid="build.classpath" />
+            <!-- Unit tests are compiled by the "test" target, against JUnit. -->
+            <exclude name="test/**" />
         </javac>
         <condition property="isLinux.x86">
             <os family="unix" arch="x86" />

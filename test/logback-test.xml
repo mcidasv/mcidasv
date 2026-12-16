@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Logging for "ant test". Logback reads logback-test.xml before logback.xml,
+  and build/test-classes comes first on the test classpath, so this replaces
+  the app's logback.xml, which writes files under ${mcv.userpath} (not set
+  in tests, so it would create mcv.userpath_IS_UNDEFINED/ in the checkout).
+  Console only, warnings and errors.
+-->
+<configuration>
+  <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%d{HH:mm:ss.SSS} %-5level %logger{36} - %msg%n</pattern>
+    </encoder>
+  </appender>
+  <root level="WARN">
+    <appender-ref ref="STDOUT" />
+  </root>
+</configuration>
