@@ -31,6 +31,9 @@ package ucar.unidata.idv.ui;
 import edu.wisc.ssec.mcidasv.McIDASV;
 import edu.wisc.ssec.mcidasv.McIdasPreferenceManager;
 import edu.wisc.ssec.mcidasv.util.CollectionHelpers;
+// McIDAS-V [1806]: for writing GeoTIFF files
+import edu.wisc.ssec.mcidasv.util.geotiff.DisplayGeoTiff;
+import edu.wisc.ssec.mcidasv.util.geotiff.NotNavigableException;
 import org.apache.commons.net.ftp.FTP;
 import org.apache.commons.net.ftp.FTPClient;
 import org.apache.commons.net.ftp.FTPReply;
@@ -139,26 +142,6 @@ import javax.swing.ImageIcon;
 import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
-
-import org.geotools.coverage.grid.GridCoverage2D;
-import org.geotools.coverage.grid.GridCoverageFactory;
-import org.geotools.gce.geotiff.GeoTiffWriter;
-import org.geotools.geometry.jts.ReferencedEnvelope;
-import org.geotools.referencing.crs.DefaultGeographicCRS;
-
-import javax.imageio.IIOImage;
-import javax.imageio.ImageIO;
-import javax.imageio.ImageTypeSpecifier;
-import javax.imageio.ImageWriter;
-import javax.imageio.ImageWriteParam;
-import javax.imageio.metadata.IIOMetadata;
-import javax.imageio.plugins.tiff.GeoTIFFTagSet;
-import javax.imageio.plugins.tiff.TIFFDirectory;
-import javax.imageio.plugins.tiff.TIFFField;
-import javax.imageio.plugins.tiff.TIFFTag;
-import javax.imageio.plugins.tiff.TIFFTagSet;
-import javax.imageio.stream.ImageOutputStream;
-
 
 
 /**
@@ -4420,6 +4403,13 @@ public class ImageGenerator extends IdvManager {
                                              getAllProperties(), viewManager,
                                              imageProperties);
                     logger.trace("processImage done; result: {}", lastImage);
+                    // McIDAS-V [1806] start: processImage writes a .tif file
+                    // as a plain picture; write it again as a GeoTIFF
+                    replaceTiffsWithGeoTiffs(loopFilename, scriptingNode,
+                                             bufferedImage,
+                                             (BufferedImage) lastImage,
+                                             viewManager);
+                    // McIDAS-V [1806] end
                 }
                 images.add(lastImage);
                 idx++;
@@ -5374,13 +5364,13 @@ public class ImageGenerator extends IdvManager {
                         ImageUtils.writeImageToFile(image, tmpImageFile,
                                 quality);
                         ImageWrapper imageWrapper =
-                                new ImageWrapper(tmpImageFile, null, bounds,
-                                        null);
+                            new ImageWrapper(tmpImageFile, null, bounds,
+                                             null);
                         imageWrapper.setProperties(imageProps);
                         new ImageSequenceGrabber(
-                                file, getIdv(), this, node,
-                                (List<ImageWrapper>) Misc.newList(imageWrapper),
-                                null, 1);
+                            file, getIdv(), this, node,
+                            (List<ImageWrapper>) Misc.newList(imageWrapper),
+                            null, 1);
                     }
                 } else {
                     logger.trace("another writeImageToFile call...");
@@ -6180,7 +6170,129 @@ public class ImageGenerator extends IdvManager {
     }
 
 
+    // McIDAS-V [1806] start: GeoTIFF files from scripts
+    /**
+     * Do the tags inside an {@code image} tag move the map within the image,
+     * or cut part of it off? After that the image no longer lines up with
+     * the display it was captured from, and cannot be placed on the Earth.
+     * {@code resize} is not one of them: it stretches the whole image
+     * evenly, which is allowed for.
+     *
+     * @param imageNode The {@code image} tag.
+     *
+     * @return {@code true} if it contains, at any depth, a {@code clip},
+     * {@code matte} or {@code latlonlabels} tag, or a {@code displaylist}
+     * tag that adds a strip to the image for its text.
+     */
+    public static boolean movesMapWithinImage(Element imageNode) {
+        NodeList children = XmlUtil.getElements(imageNode);
+        for (int i = 0; i < children.getLength(); i++) {
+            Element child   = (Element) children.item(i);
+            String  tagName = child.getTagName();
+            if (tagName.equals(TAG_CLIP) || tagName.equals(TAG_MATTE)
+                    || tagName.equals(TAG_LATLONLABELS)) {
+                return true;
+            }
+            if (tagName.equals(TAG_DISPLAYLIST)
+                    && XmlUtil.hasAttribute(child, ATTR_MATTEBG)) {
+                return true;
+            }
+            if (movesMapWithinImage(child)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
+    /**
+     * Why an image captured from a view cannot be written as a GeoTIFF by a
+     * script, if it cannot.
+     *
+     * @param viewManager The view that is captured.
+     * @param imageNode The {@code image} tag of the script.
+     *
+     * @return A sentence for the user, or {@code null} if nothing stands in
+     * the way.
+     */
+    public static String whyNotGeoTiff(ViewManager viewManager,
+                                       Element imageNode) {
+        if ((viewManager == null)
+                || !(viewManager.getMaster() instanceof NavigatedDisplay)) {
+            return "The image is not of a map display.";
+        }
+        if ((imageNode != null) && movesMapWithinImage(imageNode)) {
+            return "The image was clipped or given a border (matte), so it "
+                   + "no longer lines up with the map.";
+        }
+        try {
+            // any area will do: this only asks whether the display can be
+            // navigated at all
+            DisplayGeoTiff.navigationFor(
+                (NavigatedDisplay) viewManager.getMaster(),
+                new Rectangle2D.Double(0.0, 0.0, 1.0, 1.0));
+        } catch (NotNavigableException e) {
+            return e.getMessage();
+        }
+        return null;
+    }
+
+    /**
+     * {@link #processImage} writes every kind of image file, and writes a
+     * {@code .tif} file as a plain picture. Write such files again, as
+     * GeoTIFF files that say where the picture is on the Earth. If that
+     * cannot be done the plain picture stays, and a warning says why.
+     *
+     * @param filenames The file names given in the script (one, or several
+     * separated by commas). May be {@code null}.
+     * @param imageNode The {@code image} tag of the script.
+     * @param capture The image as it was read from the display.
+     * @param image The image after {@code processImage}, as written.
+     * @param viewManager The view the image was captured from.
+     *
+     * @throws IOException if a GeoTIFF file cannot be written. As with the
+     * other image formats, that stops the script.
+     */
+    private void replaceTiffsWithGeoTiffs(String filenames,
+                                          Element imageNode,
+                                          BufferedImage capture,
+                                          BufferedImage image,
+                                          ViewManager viewManager)
+            throws IOException {
+        if (filenames == null) {
+            return;
+        }
+        // the same splitting as at the end of processImage
+        for (String file : StringUtil.split(filenames, ",", true, true)) {
+            file = getImageFileName(file);
+            if ( !ImageUtils.isGeoTiffFile(file)) {
+                continue;
+            }
+            String problem = whyNotGeoTiff(viewManager, imageNode);
+            if (problem == null) {
+                try {
+                    NavigatedDisplay display =
+                        (NavigatedDisplay) viewManager.getMaster();
+                    Rectangle2D mapArea =
+                        DisplayGeoTiff.canvasAreaInCanvasImage(display,
+                            capture.getWidth(), capture.getHeight(),
+                            image.getWidth(), image.getHeight());
+                    DisplayGeoTiff.write(image, mapArea, display,
+                                         new File(file));
+                } catch (NotNavigableException e) {
+                    // thrown before anything is written, so the plain
+                    // picture is still there
+                    problem = e.getMessage();
+                }
+            }
+            if (problem != null) {
+                String msg = file + " is an ordinary TIFF image, not a "
+                             + "GeoTIFF. " + problem;
+                logger.warn(msg);
+                warning(msg);
+            }
+        }
+    }
+    // McIDAS-V [1806] end
 
     /**
      * Print out a wanring message
