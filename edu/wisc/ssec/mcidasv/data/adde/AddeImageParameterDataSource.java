@@ -47,6 +47,7 @@ import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.StringTokenizer;
 import java.util.TimeZone;
@@ -60,6 +61,7 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
+import javax.swing.SwingUtilities;
 
 import edu.wisc.ssec.mcidasv.Constants;
 import org.slf4j.Logger;
@@ -79,7 +81,6 @@ import edu.wisc.ssec.mcidasv.data.GeoPreviewSelection;
 import visad.CommonUnit;
 import visad.Data;
 import visad.DateTime;
-import visad.DisplayRenderer;
 import visad.FlatField;
 import visad.FunctionType;
 import visad.MathType;
@@ -224,6 +225,25 @@ public class AddeImageParameterDataSource extends AddeImageDataSource {
     /** Are any of the data choices based upon remote files? */
     private boolean hasRemoteChoices = false;
 
+    /** Does the bundle this DataSource came from hold relative requests? */
+    private boolean bundleIsRelative = false;
+
+    /**
+     * Latitude and longitude of the image center when the bundle was saved,
+     * or {@code null} if the bundle does not say.
+     */
+    private double[] bundleCenter = null;
+
+    /** Has {@link #checkForMovedSector()} already had its say? */
+    private boolean movedSectorChecked = false;
+
+    /**
+     * How far (degrees) the center of a sector has to be from where the
+     * bundle left it before the sector counts as moved. The bundle holds the
+     * center rounded to a tenth of a degree.
+     */
+    private static final double SECTOR_MOVED_DEGREES = 0.25;
+
     private Map<String, AreaDirectory> requestIdToDirectory = new HashMap<String, AreaDirectory>();
     
     // TJJ Aug 2020
@@ -366,6 +386,11 @@ public class AddeImageParameterDataSource extends AddeImageDataSource {
 
     @Override public void initAfterUnpersistence() {
         logger.trace("unbundled!");
+
+        // The source saved in the bundle still has the center of the image
+        // as the chooser found it. Note it before anything changes the source.
+        bundleCenter = parseLatLon(this.source);
+
         super.initAfterUnpersistence();
 
         if (this.sourceProps.containsKey(PREVIEW_KEY)) {
@@ -390,19 +415,114 @@ public class AddeImageParameterDataSource extends AddeImageDataSource {
             }
         }
 
-        // For bundles with relative times, turn wireframe box off, it may be inaccurate at this point in time.
         logger.debug("isRelative: " + isRelative);
+        bundleIsRelative = isRelative;
+        checkForMovedSector();
+    }
+
+    /**
+     * Pull the latitude and longitude out of an ADDE image request.
+     *
+     * @param url ADDE URL. May be {@code null}.
+     *
+     * @return Latitude and longitude, or {@code null} if {@code url} has
+     * no usable {@literal "LATLON"} keyword.
+     */
+    private static double[] parseLatLon(String url) {
+        if (url == null) {
+            return null;
+        }
+        String[] vals = getKey(url, LATLON_KEY).trim().split("\\s+");
+        if (vals.length < 2) {
+            return null;
+        }
+        try {
+            double lat = Double.parseDouble(vals[0]);
+            double lon = Double.parseDouble(vals[1]);
+            if (Double.isNaN(lat) || Double.isNaN(lon)) {
+                return null;
+            }
+            return new double[] { lat, lon };
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Sectors that get repositioned to follow the weather (ABI MESO, AHI
+     * TARGET) may be somewhere else by the time a bundle of relative requests
+     * is loaded again. A request saved with File or Image coordinates
+     * follows the sector. A request saved with Lat/Lon coordinates stays
+     * where it was, and comes back with part of the image or none of it, so
+     * let the user know what happened.
+     *
+     * <p>Waits until the current position of the sector is known (the
+     * preview directory has been read), and speaks up once per bundle.</p>
+     */
+    private void checkForMovedSector() {
+        if (movedSectorChecked || !fromBundle || !bundleIsRelative
+            || !hasRemoteChoices || !isABISensor || (previewDir == null))
+        {
+            return;
+        }
+        movedSectorChecked = true;
+
+        String memo = String.valueOf(previewDir.getMemoField()).toLowerCase();
+        if (!memo.contains("meso") && !memo.contains("targ")) {
+            return;
+        }
+
+        String moved = "";
+        if (bundleCenter != null) {
+            double nowLat = previewDir.getCenterLatitude();
+            double nowLon = previewDir.getCenterLongitude();
+            double dLat = Math.abs(nowLat - bundleCenter[0]);
+            double dLon = Math.abs(nowLon - bundleCenter[1]) % 360.0;
+            if (dLon > 180.0) {
+                dLon = 360.0 - dLon;
+            }
+            if ((dLat < SECTOR_MOVED_DEGREES) && (dLon < SECTOR_MOVED_DEGREES)) {
+                logger.debug("sector is where the bundle left it: {} {}", nowLat, nowLon);
+                return;
+            }
+            moved = String.format(Locale.US,
+                "This one was centered near %.1f, %.1f when the bundle was saved,\n" +
+                "and is now centered near %.1f, %.1f.\n",
+                bundleCenter[0], bundleCenter[1], nowLat, nowLon);
+        }
+
+        // The wireframe box is where the sector used to be.
         ViewManager vm = getIdv().getVMManager().getLastActiveViewManager();
-        if (vm instanceof MapViewManager && isRelative) {
-            DisplayRenderer renderer = vm.getDisplayRenderer();
+        if (vm instanceof MapViewManager) {
             try {
-                renderer.setBoxOn(false);
-            } catch (RemoteException e) {
-                throw new RuntimeException(e);
-            } catch (VisADException e) {
-                throw new RuntimeException(e);
+                vm.getDisplayRenderer().setBoxOn(false);
+            } catch (RemoteException | VisADException e) {
+                logger.warn("could not turn the wireframe box off", e);
             }
         }
+
+        // don't create a dialog though if we are running in background/offscreen mode
+        if (getIdv().getArgsManager().getIsOffScreen()) {
+            logger.warn("Note: Bundle with MESO or TARGET sector, data may have geographically relocated!");
+            return;
+        }
+        if (getIdv().getStore().get(Constants.PREF_RELATIVE_TIME_BUNDLE, false)) {
+            return;
+        }
+        final String msg = "Your bundle contains a targeted sector (e.g. ABI MESO):\n" +
+            "    " + getName() + "\n" +
+            "These domains can shift geographically, to focus on regional events.\n" +
+            moved +
+            "If you do not see your satellite image, zoom your display out, it may have moved.\n" +
+            "Requests saved with Lat/Lon coordinates may show partial data or none.\n";
+        SwingUtilities.invokeLater(() -> {
+            JCheckBox jcbPlugin = new JCheckBox("Do not show this message again");
+            Object[] params = { msg, jcbPlugin };
+            JOptionPane.showMessageDialog(
+                null, params, "Bundle with Relative Time ADDE Request(s)", JOptionPane.WARNING_MESSAGE
+            );
+            getIdv().getStore().put(Constants.PREF_RELATIVE_TIME_BUNDLE, jcbPlugin.isSelected());
+        });
     }
 
     @Override public boolean canSaveDataToLocalDisk() {
@@ -1298,26 +1418,7 @@ public class AddeImageParameterDataSource extends AddeImageDataSource {
             if ((memo.contains("meso")) || (memo.contains("targ"))) isMesoOrTarget = true;
 
             // alert user that bundle data may have geographically relocated, if they used relative times
-            if (fromBundle && isMesoOrTarget) {
-                boolean bundleDialog = getIdv().getStore().get(Constants.PREF_RELATIVE_TIME_BUNDLE, false);
-                // don't create a dialog though if we are running in background/offscreen mode
-                if (! offScreen) {
-                    if (! bundleDialog) {
-                        String msg = "Your bundle contains a targeted sector (e.g. ABI MESO).\n" +
-                                "These domains can shift geographically, to focus on regional events. \n" +
-                                "If you do not see your satellite image, zoom your display out, it may have moved.\n";
-                        JCheckBox jcbPlugin = new JCheckBox("Do not show this message again");
-                        Object[] params = { msg, jcbPlugin };
-                        JOptionPane.showMessageDialog(
-                                null, params, "Bundle with Relative Time ADDE Request(s)", JOptionPane.OK_OPTION
-                        );
-                        boolean dontShow = jcbPlugin.isSelected();
-                        getIdv().getStore().put(Constants.PREF_RELATIVE_TIME_BUNDLE, dontShow);
-                    }
-                } else {
-                    logger.warn("Note: Bundle with MESO or TARGET sector, data may have geographically relocated!");
-                }
-            }
+            checkForMovedSector();
 
             logger.info("Preview Directory memo field: " + memo);
             if (isPolling() && isMesoOrTarget) {
@@ -2293,12 +2394,14 @@ public class AddeImageParameterDataSource extends AddeImageDataSource {
                 src = replaceKey(src, MAG_KEY, saveLineMag + ' ' + saveEleMag);
             }
 
-            // Relative bundles actually have the correct line/elem stored, at the time they were saved
-            // This is likely to change over time, so we should not use it in these cases.
+            // A bundle's request goes out as it was saved, relative or not.
+            // File line/element ("F") is counted from the corner of the
+            // sector, so it follows a sector that has moved. So does Image
+            // line/element ("I"): the ADDE servers start a mesoscale
+            // sector's image lines and elements at 1 1 wherever the sector
+            // is. Lat/Lon stays put, and returns part of the image or none
+            // of it once the sector is somewhere else.
             logger.debug("fromBundle: " + fromBundle + ", isRelative: " + aid.getIsRelative());
-            if (fromBundle && aid.getIsRelative()) {
-                src = removeKey(src, LINELE_KEY);
-            }
 
             AreaAdapter aa = new AreaAdapter(src, false);
             logger.trace("Getting a new aa={} for src=: {}", aa, src);

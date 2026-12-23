@@ -243,4 +243,52 @@ public class GEOSnav extends AREAnav {
     return latlon;
   }
  
+
+  // McIDAS-V [2921] start: equals and hashCode that compare the navigation
+  // parameters, so the same sector at two positions is not taken for the
+  // same navigation
+  /**
+   * Two GEOS navigations are the same only if their navigation parameters
+   * match as well as the image geometry compared by {@link AREAnav}.
+   *
+   * <p>McIDAS-V Inquiry 2921: {@code AREAnav.equals} looks only at the
+   * resolution, magnification and start of the image. Some servers give
+   * every sector the same start line and element and put the position of
+   * the sector in the line and column offsets, so without this two
+   * target sectors of the same size compared equal wherever they were,
+   * and an image was drawn in a display left in the projection of another
+   * sector position as if it had not moved.</p>
+   *
+   * @param obj Object to compare with.
+   *
+   * @return {@code true} if {@code obj} is a GEOS navigation with the
+   * same parameters and image geometry.
+   */
+  @Override public boolean equals(Object obj) {
+    if (this == obj) {
+      return true;
+    }
+    if (!(obj instanceof GEOSnav) || !super.equals(obj)) {
+      return false;
+    }
+    GEOSnav that = (GEOSnav) obj;
+    return (loff == that.loff)
+      && (coff == that.coff)
+      && (lfac == that.lfac)
+      && (cfac == that.cfac)
+      && (plon == that.plon)
+      && (bres == that.bres)
+      && (pixelOffsetFlag == that.pixelOffsetFlag);
+  }
+
+  /**
+   * Hash code that agrees with {@link #equals(Object)}.
+   *
+   * @return Hash of the navigation parameters.
+   */
+  @Override public int hashCode() {
+    return java.util.Arrays.hashCode(
+      new int[] { loff, coff, lfac, cfac, plon, bres, pixelOffsetFlag });
+  }
+  // McIDAS-V [2921] end
 }
