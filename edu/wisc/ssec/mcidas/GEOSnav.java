@@ -244,6 +244,9 @@ public class GEOSnav extends AREAnav {
   }
  
 
+  // McIDAS-V [2921] start: equals and hashCode that compare the navigation
+  // parameters, so the same sector at two positions is not taken for the
+  // same navigation
   /**
    * Two GEOS navigations are the same only if their navigation parameters
    * match as well as the image geometry compared by {@link AREAnav}.
@@ -287,4 +290,5 @@ public class GEOSnav extends AREAnav {
     return java.util.Arrays.hashCode(
       new int[] { loff, coff, lfac, cfac, plon, bres, pixelOffsetFlag });
   }
+  // McIDAS-V [2921] end
 }

@@ -451,11 +451,10 @@ public class AddeImageParameterDataSource extends AddeImageDataSource {
     /**
      * Sectors that get repositioned to follow the weather (ABI MESO, AHI
      * TARGET) may be somewhere else by the time a bundle of relative requests
-     * is loaded again. A request saved with File coordinates follows the
-     * sector. A request saved with Lat/Lon coordinates stays where it was,
-     * as does one saved with Image coordinates if the server counts those
-     * over the whole disk, and comes back with part of the image or none of
-     * it, so let the user know what happened.
+     * is loaded again. A request saved with File or Image coordinates
+     * follows the sector. A request saved with Lat/Lon coordinates stays
+     * where it was, and comes back with part of the image or none of it, so
+     * let the user know what happened.
      *
      * <p>Waits until the current position of the sector is known (the
      * preview directory has been read), and speaks up once per bundle.</p>
@@ -515,7 +514,7 @@ public class AddeImageParameterDataSource extends AddeImageDataSource {
             "These domains can shift geographically, to focus on regional events.\n" +
             moved +
             "If you do not see your satellite image, zoom your display out, it may have moved.\n" +
-            "Requests saved with Lat/Lon or Image coordinates may show partial data or none.\n";
+            "Requests saved with Lat/Lon coordinates may show partial data or none.\n";
         SwingUtilities.invokeLater(() -> {
             JCheckBox jcbPlugin = new JCheckBox("Do not show this message again");
             Object[] params = { msg, jcbPlugin };
@@ -2397,10 +2396,11 @@ public class AddeImageParameterDataSource extends AddeImageDataSource {
 
             // A bundle's request goes out as it was saved, relative or not.
             // File line/element ("F") is counted from the corner of the
-            // sector, so it follows a sector that has moved. Lat/Lon stays
-            // put, and so does Image line/element ("I") on a server that
-            // counts it over the whole disk; those return part of the image
-            // or none of it once the sector is somewhere else.
+            // sector, so it follows a sector that has moved. So does Image
+            // line/element ("I"): the ADDE servers start a mesoscale
+            // sector's image lines and elements at 1 1 wherever the sector
+            // is. Lat/Lon stays put, and returns part of the image or none
+            // of it once the sector is somewhere else.
             logger.debug("fromBundle: " + fromBundle + ", isRelative: " + aid.getIsRelative());
 
             AreaAdapter aa = new AreaAdapter(src, false);

@@ -336,6 +336,9 @@ public class ABINnav extends AREAnav {
         return imageCoordToAreaCoord(lineEles, lineEles);
     }
 
+    // McIDAS-V [2921] start: equals and hashCode that compare the navigation
+    // parameters, so the same sector at two positions is not taken for the
+    // same navigation
     /**
      * Two ABIN navigations are the same only if their navigation parameters
      * match as well as the image geometry compared by {@link AREAnav}.
@@ -378,4 +381,5 @@ public class ABINnav extends AREAnav {
         return java.util.Arrays.hashCode(
             new double[] { loff, coff, lfac, cfac, plon, bres });
     }
+    // McIDAS-V [2921] end
 }
