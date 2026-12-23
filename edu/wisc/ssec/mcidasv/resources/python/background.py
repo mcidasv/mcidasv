@@ -1580,7 +1580,13 @@ class _Display(_JavaProxy):
         """Save contents of display into the given filename.
         
         Args:
-            filename: Output file.
+            filename: Output file. A name ending in .tif or .tiff gives a
+                      GeoTIFF: the image is resampled to a latitude/longitude
+                      grid (EPSG:4326). This needs a map display (not a
+                      globe) that is not tilted while in perspective view,
+                      and formatting that does not clip the image or add a
+                      border; otherwise an ordinary TIFF is written and a
+                      warning is printed.
             quality: float between 0.0 and 1.0 (relevant for JPEGs)
                        0.0 is highest compression / smallest file size / worst quality
                        1.0 is least compression / biggest file size / best quality
@@ -1672,7 +1678,18 @@ class _Display(_JavaProxy):
                                                                              displayIndex,
                                                                              anim_index))
             
-        islInterpreter.captureImage(islInterpreter.applyMacros(filename), islInterpreter.makeElement(xml))
+        imageElement = islInterpreter.makeElement(xml)
+
+        # McIDAS Inquiry #1806: a .tif file is written as a GeoTIFF when the
+        # image can be placed on the map. When it cannot, an ordinary TIFF is
+        # written instead; say so here, because the warning from the Java
+        # side goes to the log and does not appear in the Jython Shell.
+        if fileExt in ('.tif', '.tiff'):
+            problem = ImageGenerator.whyNotGeoTiff(self._JavaProxy__javaObject, imageElement)
+            if problem:
+                print("*** Warning: '%s' will be an ordinary TIFF image, not a GeoTIFF. %s" % (filename, problem))
+
+        islInterpreter.captureImage(islInterpreter.applyMacros(filename), imageElement)
         
         # not terribly happy about this approach...
         for formatter in formatting:

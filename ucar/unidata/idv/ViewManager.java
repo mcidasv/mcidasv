@@ -33,6 +33,9 @@ import edu.wisc.ssec.mcidasv.Constants;
 import edu.wisc.ssec.mcidasv.McIDASV;
 import edu.wisc.ssec.mcidasv.McIdasPreferenceManager;
 import edu.wisc.ssec.mcidasv.ui.ColorSwatchComponent;
+// McIDAS-V [1806]: for writing GeoTIFF files
+import edu.wisc.ssec.mcidasv.util.geotiff.DisplayGeoTiff;
+import edu.wisc.ssec.mcidasv.util.geotiff.NotNavigableException;
 
 import org.bushe.swing.event.EventBus;
 import org.slf4j.Logger;
@@ -51,7 +54,14 @@ import ucar.unidata.data.gis.KmlDataSource;
 import ucar.unidata.idv.control.DisplayControlImpl;
 import ucar.unidata.idv.control.ZSlider;
 import ucar.unidata.idv.publish.PublishManager;
-import ucar.unidata.idv.ui.*;
+import ucar.unidata.idv.ui.BottomLegend;
+import ucar.unidata.idv.ui.IdvComponentGroup;
+import ucar.unidata.idv.ui.IdvComponentHolder;
+import ucar.unidata.idv.ui.IdvLegend;
+import ucar.unidata.idv.ui.IdvUIManager;
+import ucar.unidata.idv.ui.IdvWindow;
+import ucar.unidata.idv.ui.ImageSequenceGrabber;
+import ucar.unidata.idv.ui.SideLegend;
 import ucar.unidata.java3d.LightInfo;
 import ucar.unidata.ui.Command;
 import ucar.unidata.ui.CommandManager;
@@ -198,7 +208,6 @@ import javax.vecmath.Point3d;
 import javax.vecmath.Vector3f;
 
 import static ucar.unidata.idv.control.MapDisplayControl.DEFAULT_MAP_COLOR;
-import static ucar.unidata.ui.ImageUtils.isGeoTiffFile;
 
 /**
  * A wrapper around a {@link ucar.visad.display.DisplayMaster}.
@@ -6580,6 +6589,16 @@ public class ViewManager extends SharableImpl implements ActionListener,
 
                     // For now we'll try the robot based capture for everything.
                     writeImage(new File(filename), false, quality);
+                // McIDAS-V [1806] start: a GeoTIFF is made from the map of
+                // this view alone, whatever is chosen under "Capture What",
+                // because only the map can be placed on the Earth
+                } else if (ImageUtils.isGeoTiffFile(filename)) {
+                    if (saveGeoTiff(filename,
+                                    backgroundTransparentBtn.isSelected())) {
+                        getIdv().getPublishManager().publishContent(filename,
+                                this, publishCbx);
+                    }
+                // McIDAS-V [1806] end
                 } else {
                     List<Component> views = new ArrayList<Component>();
                     String          whichComponent;
@@ -6689,17 +6708,7 @@ public class ViewManager extends SharableImpl implements ActionListener,
                         }
                     }
 
-                    if (ImageUtils.isGeoTiffFile(filename)) {
-                        // McIDAS Inquiry #1806-3141
-                        ImageUtils.writeGeoTiff(image, filename,
-                                bounds != null ? bounds.getMaxLat() : Double.NaN,
-                                bounds != null ? bounds.getMinLat() : Double.NaN,
-                                bounds != null ? bounds.getMinLon() : Double.NaN,
-                                bounds != null ? bounds.getMaxLon() : Double.NaN);
-                    } else {
-                        ImageUtils.writeImageToFile(image, filename, quality);
-                    }
-
+                    ImageUtils.writeImageToFile(image, filename, quality);
                     getIdv().getPublishManager().publishContent(filename,
                             this, publishCbx);
                 }
@@ -6735,6 +6744,54 @@ public class ViewManager extends SharableImpl implements ActionListener,
 
         return ImageUtils.getColumnCountFromComps(l);
     }
+
+    // McIDAS-V [1806] start: GeoTIFF files from the Save Image dialog
+    /**
+     * Capture this view's display from the screen and save it as a GeoTIFF
+     * file. If the display cannot be placed on the Earth (a globe, say) the
+     * user is told why and nothing is written.
+     *
+     * @param filename File to write.
+     * @param transparentBackground Make everything that has the display's
+     * background color transparent?
+     *
+     * @return {@code true} if the file was written.
+     *
+     * @throws AWTException if the screen cannot be captured.
+     * @throws java.io.IOException if the file cannot be written.
+     */
+    private boolean saveGeoTiff(String filename,
+                                boolean transparentBackground)
+            throws AWTException, java.io.IOException {
+        DisplayMaster master = getMaster();
+        if ( !(master instanceof NavigatedDisplay)) {
+            LogUtil.userErrorMessage(
+                "A GeoTIFF can only be made from a map display.");
+            return false;
+        }
+        NavigatedDisplay display = (NavigatedDisplay) master;
+        // the same capture as "Current View" for the other image formats
+        Component     captured = master.getComponent();
+        BufferedImage image = makeBufferedImage(captured, "main display");
+        if (image == null) {
+            // makeBufferedImage has reported what went wrong
+            return false;
+        }
+        if (transparentBackground) {
+            image = ImageUtils.makeColorTransparent(image, getBackground());
+        }
+        try {
+            Rectangle2D mapArea =
+                DisplayGeoTiff.canvasAreaInComponentImage(display, captured,
+                    image.getWidth(), image.getHeight());
+            DisplayGeoTiff.write(image, mapArea, display, new File(filename));
+            return true;
+        } catch (NotNavigableException e) {
+            LogUtil.userErrorMessage(e.getMessage());
+            return false;
+        }
+    }
+    // McIDAS-V [1806] end
 
     /**
      * Make buffered images.

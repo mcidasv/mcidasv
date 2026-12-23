@@ -29,35 +29,6 @@
 package ucar.unidata.ui;
 
 
-import org.geotools.api.parameter.ParameterValue;
-import org.geotools.api.parameter.ParameterValueGroup;
-import org.geotools.api.referencing.FactoryException;
-import org.geotools.api.referencing.crs.CoordinateReferenceSystem;
-import org.geotools.api.parameter.GeneralParameterValue;
-
-import org.geotools.coverage.grid.GridCoverage2D;
-import org.geotools.coverage.grid.GridCoverageFactory;
-import org.geotools.coverage.grid.io.AbstractGridFormat;
-import org.geotools.coverage.grid.io.imageio.GeoToolsWriteParams;
-import org.geotools.gce.geotiff.GeoTiffReader;
-import org.geotools.gce.geotiff.GeoTiffWriteParams;
-import org.geotools.geometry.jts.ReferencedEnvelope;
-import org.geotools.referencing.CRS;
-
-import org.geotools.gce.geotiff.GeoTiffWriter;
-import org.geotools.gce.geotiff.GeoTiffFormat;
-import org.geotools.util.factory.Hints;
-import java.awt.image.BufferedImage;
-import java.io.File;
-import javax.imageio.ImageIO;
-
-
-
-import javax.imageio.*;
-
-import org.geotools.util.factory.Hints;
-import org.w3c.dom.*;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -94,13 +65,20 @@ import java.awt.image.ImageProducer;
 import java.awt.image.PixelGrabber;
 import java.awt.image.RGBImageFilter;
 import java.awt.image.RenderedImage;
-import java.io.*;
-import java.util.*;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Set;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
-import javax.imageio.metadata.IIOMetadata;
-import javax.imageio.plugins.tiff.*;
 import javax.imageio.stream.ImageOutputStream;
 import javax.swing.ImageIcon;
 import javax.swing.JComponent;
@@ -1104,6 +1082,7 @@ public class ImageUtils {
             }
         }
 
+        // A hack to make sure we aren't writing out an ARGB image to a jpg
         if (saveFile.toLowerCase().endsWith(".jpg")
                 || saveFile.toLowerCase().endsWith(".jpeg")) {
             if (ImageUtils.hasAlpha(image)) {
@@ -1148,38 +1127,6 @@ public class ImageUtils {
         }
         String lower = filename.toLowerCase();
         return lower.endsWith(".tif") || lower.endsWith(".tiff");
-    }
-
-    // McIDAS Inquiry #1806-3141
-    public static void writeGeoTiff(Image image, String file,
-                                    double north, double south,
-                                    double west, double east) throws Exception {
-
-        System.setProperty("org.geotools.referencing.forceXY", "true");
-
-        BufferedImage bi = toBufferedImage(image);
-
-        CoordinateReferenceSystem crs = CRS.decode("EPSG:4326", true);
-
-        ReferencedEnvelope envelope = new ReferencedEnvelope(west, east, south, north, crs);
-
-        GridCoverageFactory factory = new GridCoverageFactory();
-        GridCoverage2D coverage = factory.create("coverage", bi, envelope);
-
-        System.out.println("CRS: " + coverage.getCoordinateReferenceSystem());
-        System.out.println("Envelope: " + coverage.getEnvelope());
-
-        GeoTiffWriter writer = new GeoTiffWriter(new File(file));
-
-        GeoTiffWriteParams params = new GeoTiffWriteParams();
-        params.setCompressionMode(GeoTiffWriteParams.MODE_EXPLICIT);
-        params.setCompressionType("LZW");
-
-        ParameterValue<GeoToolsWriteParams> value = AbstractGridFormat.GEOTOOLS_WRITE_PARAMS.createValue();
-        value.setValue(params);
-
-        writer.write(coverage, new GeneralParameterValue[]{value});
-        writer.dispose();
     }
 
     /**
